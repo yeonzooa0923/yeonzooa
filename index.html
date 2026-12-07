@@ -777,19 +777,158 @@
             `).join('');
         }
 
-        function renderSchedule() {
-            const list = document.getElementById('schedule-list');
-            if (!list) return;
+        const CAL_CATEGORIES = {
+            game: { label: '게임', color: '#e3b53c' },
+            mine: { label: '마크·합방', color: '#5f9a4c' },
+            chat: { label: '저챗·소통', color: '#5aa6e0' },
+            event: { label: '이벤트', color: '#ee9f86' },
+            rest: { label: '휴방', color: '#a9a39c' }
+        };
+        const calNow = new Date();
+        let calYear = calNow.getFullYear(), calMonth = calNow.getMonth();
+        const calPad = n => String(n).padStart(2, '0');
+        const calYmd = (y, m, d) => { const t = new Date(y, m, d); return `${t.getFullYear()}-${calPad(t.getMonth() + 1)}-${calPad(t.getDate())}`; };
+        const calTodayStr = () => { const t = new Date(); return calYmd(t.getFullYear(), t.getMonth(), t.getDate()); };
+        let calSelected = calTodayStr();
+        const calEsc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        const calWeekday = str => { const [y, m, d] = str.split('-').map(Number); return new Date(y, m - 1, d).getDay(); };
 
-            list.innerHTML = globalScheduleData.map(item => `
-                <div class="flex items-center gap-2.5 p-2 soft-card-inset text-xs">
-                    <span class="w-6 h-6 rounded-lg flex items-center justify-center font-bold text-xs ${item.isRest ? 'bg-emerald-200 text-emerald-900 dark:bg-emerald-900 dark:text-emerald-200' : 'bg-emerald-500 text-white'}">
-                        ${item.day}
-                    </span>
-                    <span class="font-medium text-emerald-950 dark:text-emerald-100 flex-grow">${item.content}</span>
-                </div>
-            `).join('');
+        function guessCategory(text, isRest) {
+            if (isRest || /휴방|휴식/.test(text)) return 'rest';
+            if (/마인크래프트|마크|합방/.test(text)) return 'mine';
+            if (/저챗|소통|썰|노래/.test(text)) return 'chat';
+            if (/이벤트|기념|생일|공모/.test(text)) return 'event';
+            return 'game';
         }
+
+        function scheduleEvents() {
+            const data = globalScheduleData;
+            if (Array.isArray(data)) {
+                // 예전 주간 일정 → 매주 반복 일정으로 보여주기 (2026-11-30 월요일부터)
+                return data.filter(item => item && (item.content || '').trim()).map((item, i) => ({
+                    id: 'legacy_' + i,
+                    date: calYmd(2026, 10, 30 + ['월', '화', '수', '목', '금', '토', '일'].indexOf(item.day)),
+                    time: '', title: item.content.trim(), category: guessCategory(item.content, item.isRest), repeat: 'weekly'
+                }));
+            }
+            return (data && Array.isArray(data.events)) ? data.events : [];
+        }
+
+        function eventsOn(dateStr) {
+            return scheduleEvents()
+                .filter(e => e.date === dateStr || (e.repeat === 'weekly' && dateStr >= e.date && calWeekday(dateStr) === calWeekday(e.date)))
+                .sort((a, b) => (a.time || '99').localeCompare(b.time || '99'));
+        }
+
+        function renderSchedule() {
+            const box = document.getElementById('schedule-list');
+            if (!box) return;
+            const first = new Date(calYear, calMonth, 1);
+            const offset = (first.getDay() + 6) % 7;
+            const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
+            const total = Math.ceil((offset + daysInMonth) / 7) * 7;
+            const today = calTodayStr();
+            let cells = '';
+            for (let i = 0; i < total; i++) {
+                const t = new Date(calYear, calMonth, 1 - offset + i);
+                const ds = calYmd(t.getFullYear(), t.getMonth(), t.getDate());
+                const dow = t.getDay();
+                const evs = eventsOn(ds);
+                const chips = evs.slice(0, 3).map(e => {
+                    const c = CAL_CATEGORIES[e.category] || CAL_CATEGORIES.game;
+                    return `<span class="cal-chip" style="--chip:${c.color}"><i></i><em>${e.time ? calEsc(e.time) + ' ' : ''}${calEsc(e.title)}</em></span>`;
+                }).join('') + (evs.length > 3 ? `<span class="cal-more">+${evs.length - 3}</span>` : '');
+                const cls = ['cal-cell', t.getMonth() !== calMonth ? 'out' : '', dow === 6 ? 'sat' : '', dow === 0 ? 'sun' : '', ds === today ? 'today' : '', ds === calSelected ? 'selected' : ''].join(' ');
+                cells += `<button type="button" class="${cls}" onclick="calSelect('${ds}')" aria-label="${t.getMonth() + 1}월 ${t.getDate()}일 일정 ${evs.length}개"><span class="cal-num">${t.getDate()}</span><span class="cal-evs">${chips}</span></button>`;
+            }
+            const legend = Object.values(CAL_CATEGORIES).map(c => `<span><i style="background:${c.color}"></i>${c.label}</span>`).join('');
+
+            const [sy, sm, sd] = calSelected.split('-').map(Number);
+            const selEvents = eventsOn(calSelected);
+            const dayNames = ['일', '월', '화', '수', '목', '금', '토'];
+            const list = selEvents.length ? selEvents.map(e => {
+                const c = CAL_CATEGORIES[e.category] || CAL_CATEGORIES.game;
+                return `<li><i style="background:${c.color}"></i><span class="cal-time">${calEsc(e.time || '')}</span><strong>${calEsc(e.title)}</strong><small>${c.label}${e.repeat === 'weekly' ? ' · 매주 반복' : ''}</small>${isAdminMode ? `<button type="button" onclick="removeScheduleEvent('${calEsc(e.id)}')" aria-label="일정 삭제">✕</button>` : ''}</li>`;
+            }).join('') : '<li class="cal-empty">등록된 일정이 없어요 🍀</li>';
+            const adminForm = isAdminMode ? `
+                <div class="cal-form">
+                    <input type="time" id="cal-new-time" aria-label="시간 (선택)">
+                    <input type="text" id="cal-new-title" placeholder="일정 내용 (예: 저챗 및 썰풀이)">
+                    <select id="cal-new-category" aria-label="종류">${Object.entries(CAL_CATEGORIES).map(([k, c]) => `<option value="${k}">${c.label}</option>`).join('')}</select>
+                    <label><input type="checkbox" id="cal-new-repeat"> 매주 반복</label>
+                    <button type="button" onclick="addScheduleEvent()">일정 추가</button>
+                </div>` : '';
+
+            box.innerHTML = `
+                <div class="cal">
+                    <div class="cal-head">
+                        <div class="cal-title"><small>${calYear}</small><strong>${calMonth + 1}월</strong></div>
+                        <div class="cal-nav">
+                            <button type="button" onclick="calMove(-1)" aria-label="이전 달">‹</button>
+                            <button type="button" class="cal-today-btn" onclick="calGoToday()">오늘</button>
+                            <button type="button" onclick="calMove(1)" aria-label="다음 달">›</button>
+                        </div>
+                    </div>
+                    <div class="cal-week"><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span class="sat">토</span><span class="sun">일</span></div>
+                    <div class="cal-grid">${cells}</div>
+                    <div class="cal-legend">${legend}</div>
+                    <div class="cal-detail">
+                        <h4>${sm}월 ${sd}일 (${dayNames[new Date(sy, sm - 1, sd).getDay()]}) 일정</h4>
+                        <ul>${list}</ul>
+                        ${adminForm}
+                    </div>
+                </div>`;
+        }
+
+        function calMove(dir) {
+            const t = new Date(calYear, calMonth + dir, 1);
+            calYear = t.getFullYear(); calMonth = t.getMonth();
+            renderSchedule();
+        }
+        function calGoToday() {
+            const t = new Date();
+            calYear = t.getFullYear(); calMonth = t.getMonth(); calSelected = calTodayStr();
+            renderSchedule();
+        }
+        function calSelect(ds) {
+            calSelected = ds;
+            const [y, m] = ds.split('-').map(Number);
+            calYear = y; calMonth = m - 1;
+            renderSchedule();
+            const d = document.querySelector('#schedule .cal-detail');
+            if (d && window.innerWidth <= 700) d.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+
+        async function addScheduleEvent() {
+            if (saveBusy || !isAdminMode) return;
+            const title = document.getElementById('cal-new-title').value.trim();
+            if (!title) { showToast('일정 내용을 입력해주세요!'); return; }
+            const ev = {
+                id: 'ev_' + Date.now(),
+                date: calSelected,
+                time: document.getElementById('cal-new-time').value,
+                title,
+                category: document.getElementById('cal-new-category').value,
+                repeat: document.getElementById('cal-new-repeat').checked ? 'weekly' : ''
+            };
+            const next = { format: 'calendar-v1', events: [...scheduleEvents(), ev] };
+            if (!await updateFirestore('schedule', next)) return;
+            renderSchedule();
+            showToast('일정이 추가되었습니다! 🍀');
+        }
+
+        async function removeScheduleEvent(id) {
+            if (saveBusy || !isAdminMode) return;
+            const ev = scheduleEvents().find(e => e.id === id);
+            if (!ev) return;
+            if (!confirm(ev.repeat === 'weekly' ? `"${ev.title}" 매주 반복 일정을 전부 삭제할까요?` : `"${ev.title}" 일정을 삭제할까요?`)) return;
+            const next = { format: 'calendar-v1', events: scheduleEvents().filter(e => e.id !== id) };
+            if (!await updateFirestore('schedule', next)) return;
+            renderSchedule();
+            showToast('일정이 삭제되었습니다.');
+        }
+
+        function openScheduleEditModal() { calGoToday(); const f = document.getElementById('cal-new-title'); if (f) { f.scrollIntoView({ behavior: 'smooth', block: 'center' }); f.focus({ preventScroll: true }); } }
 
         function renderBangsell() {
             const slider = document.getElementById('bangsell-slider');
@@ -978,6 +1117,7 @@
             }
             renderUpbo(globalUpboData);
             renderMascot();
+            renderSchedule();
         }
 
         function openUpboEditModal(userId) {
@@ -1486,9 +1626,11 @@
         }
 
         let sigpoongDraft = null;
+        let sigpoongEditingIdx = -1;
 
         function openSigpoongEditModal() {
             sigpoongDraft = globalSigpoongData.slice();
+            sigpoongEditingIdx = -1;
             renderSigpoongEditList();
             const m = document.getElementById('sigpoong-edit-modal');
             if (m) m.classList.remove('opacity-0', 'pointer-events-none');
@@ -1509,12 +1651,46 @@
                         </div>
                     </div>
                     <div class="flex items-center gap-1 flex-shrink-0">
+                        <button type="button" onclick="toggleSigpoongEdit(${idx})" class="px-2 h-7 rounded bg-emerald-100 dark:bg-emerald-900 text-emerald-800 dark:text-emerald-200 font-bold">${sigpoongEditingIdx === idx ? '닫기' : '수정'}</button>
                         <button type="button" onclick="moveSigpoongItem(${idx}, -1)" ${idx === 0 ? 'disabled' : ''} class="w-7 h-7 rounded bg-gray-200 dark:bg-gray-700 font-bold" aria-label="위로 이동" title="위로">▲</button>
                         <button type="button" onclick="moveSigpoongItem(${idx}, 1)" ${idx === last ? 'disabled' : ''} class="w-7 h-7 rounded bg-gray-200 dark:bg-gray-700 font-bold" aria-label="아래로 이동" title="아래로">▼</button>
                         <button onclick="removeSigpoongItem(${idx})" class="text-red-500 font-bold px-1.5" aria-label="삭제">✕</button>
                     </div>
                 </div>
+                ${sigpoongEditingIdx === idx ? `
+                <div class="p-3 soft-card-inset text-xs space-y-2" id="sigpoong-item-editor">
+                    <div class="grid grid-cols-2 gap-2">
+                        <label class="block">풍 개수<input type="text" id="edit-sig-count" class="w-full soft-card-inset p-2 outline-none mt-1"></label>
+                        <label class="block">제목<input type="text" id="edit-sig-title" class="w-full soft-card-inset p-2 outline-none mt-1"></label>
+                    </div>
+                    <label class="block">설명<input type="text" id="edit-sig-description" class="w-full soft-card-inset p-2 outline-none mt-1"></label>
+                    <div>
+                        <p class="font-bold mb-1">사진 교체 (새 사진을 고르면 바뀌고, 안 고르면 그대로예요)</p>
+                        <img id="edit-sig-preview" class="w-full max-h-40 object-contain rounded mb-1" alt="현재 사진">
+                        <input type="file" id="edit-sig-file" accept="image/*" class="w-full text-xs text-gray-500 file:mr-2 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-emerald-500 file:text-white cursor-pointer">
+                        <input type="text" id="edit-sig-url" class="w-full soft-card-inset p-2 outline-none mt-1" placeholder="또는 이미지 URL">
+                    </div>
+                    <div class="flex justify-end gap-1.5">
+                        <button type="button" onclick="toggleSigpoongEdit(${idx})" class="soft-button px-3 py-1.5 rounded-xl bg-gray-200 dark:bg-gray-700">취소</button>
+                        <button type="button" onclick="saveSigpoongItemEdit(${idx})" class="soft-button px-3 py-1.5 rounded-xl bg-emerald-500 text-white font-bold">수정 저장</button>
+                    </div>
+                </div>` : ''}
             `).join('');
+            if (sigpoongEditingIdx >= 0 && sigpoongDraft[sigpoongEditingIdx]) {
+                const item = sigpoongDraft[sigpoongEditingIdx];
+                document.getElementById('edit-sig-count').value = item.count || '';
+                document.getElementById('edit-sig-title').value = item.title || '';
+                document.getElementById('edit-sig-description').value = item.description || '';
+                const urlInput = document.getElementById('edit-sig-url');
+                urlInput.value = (item.url || '').startsWith('data:') ? '' : (item.url || '');
+                const preview = document.getElementById('edit-sig-preview');
+                preview.src = item.url || '';
+                document.getElementById('edit-sig-file').addEventListener('change', async e => {
+                    const f = e.target.files[0];
+                    if (f) { try { preview.src = await readFileAsDataURL(f); } catch (err) {} }
+                });
+                urlInput.addEventListener('input', () => { if (urlInput.value.trim()) preview.src = urlInput.value.trim(); });
+            }
             const changed = sigpoongDraft.length !== globalSigpoongData.length || sigpoongDraft.some((it, i) => it !== globalSigpoongData[i]);
             const bar = document.getElementById('sigpoong-order-bar');
             if (bar) bar.style.display = changed ? 'flex' : 'none';
@@ -1526,6 +1702,33 @@
             if (target < 0 || target >= sigpoongDraft.length) return;
             [sigpoongDraft[idx], sigpoongDraft[target]] = [sigpoongDraft[target], sigpoongDraft[idx]];
             renderSigpoongEditList();
+        }
+
+        function toggleSigpoongEdit(idx) {
+            sigpoongEditingIdx = sigpoongEditingIdx === idx ? -1 : idx;
+            renderSigpoongEditList();
+        }
+
+        async function saveSigpoongItemEdit(idx) {
+            if (saveBusy || !isAdminMode || !sigpoongDraft || !sigpoongDraft[idx]) return;
+            const old = sigpoongDraft[idx];
+            const title = document.getElementById('edit-sig-title').value.trim();
+            if (!title) { showToast('시그풍 제목을 입력해주세요!'); return; }
+            let url = document.getElementById('edit-sig-url').value.trim() || old.url;
+            const file = document.getElementById('edit-sig-file').files[0];
+            if (file) {
+                try { const data = await readFileAsDataURL(file); if (data) url = data; }
+                catch (e) { showToast('이미지를 읽지 못했어요. 다시 선택해주세요'); return; }
+            }
+            const updated = { ...old, count: document.getElementById('edit-sig-count').value.trim() || old.count || '100', title, description: document.getElementById('edit-sig-description').value.trim(), url };
+            const next = sigpoongDraft.map((it, i) => i === idx ? updated : it);
+            if (!await updateFirestore('sigpoong', next)) return;
+            saveAllToLocal();
+            sigpoongDraft = globalSigpoongData.slice();
+            sigpoongEditingIdx = -1;
+            renderSigpoongEditList();
+            renderSigpoong();
+            showToast('시그풍 항목이 수정되었습니다! 🍀');
         }
 
         async function saveSigpoongOrder() {
@@ -1835,6 +2038,35 @@ body{height:auto;min-height:100svh;overflow-x:clip!important;overflow-y:visible!
  [id$="-modal"]>.soft-card{flex-shrink:0;min-height:0;max-height:calc(100dvh - 48px - env(safe-area-inset-bottom,0px));overflow-y:auto;-webkit-overflow-scrolling:touch;}
  [id$="-modal"] .overflow-y-auto{min-height:0;-webkit-overflow-scrolling:touch;}
 }
+
+/* Monthly calendar */
+.cal{--cal-line:#e3e9d9;}.dark .cal{--cal-line:#354232;}
+.cal-head{display:flex;align-items:center;justify-content:space-between;margin:4px 0 14px;}
+.cal-title{display:flex;align-items:baseline;gap:8px;}.cal-title small{font-size:13px;color:var(--muted);}.cal-title strong{font-size:26px;font-weight:700;color:var(--ink);}
+.cal-nav{display:flex;align-items:center;gap:6px;}.cal-nav button{min-width:34px;height:34px;font-size:20px;color:var(--muted);border-radius:8px;}.cal-nav button:hover{background:rgba(130,155,104,.12);color:var(--ink);}
+.cal-nav .cal-today-btn{font-size:12px;padding:0 14px;border:1px solid #b9cba3;border-radius:999px;color:#6f8a55;}
+.cal-week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border-top:1px solid var(--cal-line);padding:10px 0;font-size:12px;color:var(--muted);}.cal-week span{padding-left:10px;}
+.cal-week .sat,.cal-cell.sat .cal-num{color:#5aa6e0;}.cal-week .sun,.cal-cell.sun .cal-num{color:#e0645a;}
+.cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border:1px solid var(--cal-line);border-radius:12px;overflow:hidden;}
+.cal-cell{min-height:96px;min-width:0;display:flex;flex-direction:column;align-items:stretch;gap:4px;padding:8px;text-align:left;border-right:1px solid var(--cal-line);border-bottom:1px solid var(--cal-line);background:transparent;transition:background .15s;}
+.cal-cell:nth-child(7n){border-right:0;}.cal-cell:nth-last-child(-n+7){border-bottom:0;}
+.cal-cell:hover{background:rgba(130,155,104,.07);}.cal-cell.out{background:rgba(130,155,104,.06);}.cal-cell.out .cal-num{opacity:.4;}
+.cal-cell.selected{background:rgba(130,155,104,.14);box-shadow:inset 0 0 0 2px #a9bf91;}
+.cal-num{font-size:13px;font-weight:700;color:var(--ink);width:26px;height:26px;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;}
+.cal-cell.today .cal-num{border:1.5px solid #8fae6e;color:#6f8a55;}
+.cal-evs{display:flex;flex-direction:column;gap:3px;min-width:0;}
+.cal-chip{display:flex;align-items:center;gap:4px;min-width:0;font-size:11px;line-height:1.35;padding:2px 5px;border-radius:4px;background:color-mix(in srgb,var(--chip) 16%,transparent);color:var(--ink);}
+.cal-chip i{flex-shrink:0;width:6px;height:6px;border-radius:50%;background:var(--chip);}.cal-chip em{font-style:normal;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.cal-more{font-size:10px;color:var(--muted);padding-left:4px;}
+.cal-legend{display:flex;flex-wrap:wrap;gap:14px;margin-top:12px;font-size:11px;color:var(--muted);}.cal-legend span{display:flex;align-items:center;gap:5px;}.cal-legend i{width:9px;height:9px;border-radius:3px;}
+.cal-detail{margin-top:18px;padding-top:16px;border-top:1px solid var(--cal-line);}.cal-detail h4{font-size:14px;font-weight:700;color:var(--ink);margin-bottom:8px;}
+.cal-detail ul{display:flex;flex-direction:column;}.cal-detail li{display:flex;align-items:center;gap:10px;padding:10px 2px;border-bottom:1px solid var(--cal-line);font-size:13px;}
+.cal-detail li>i{flex-shrink:0;width:9px;height:9px;border-radius:50%;}.cal-detail .cal-time{font-size:12px;color:var(--muted);min-width:38px;}.cal-detail li strong{font-weight:600;color:var(--ink);flex:1;min-width:0;}
+.cal-detail li small{font-size:11px;color:var(--muted);white-space:nowrap;}.cal-detail li button{color:#d9534f;font-weight:700;padding:0 6px;}.cal-detail .cal-empty{color:var(--muted);font-size:12px;}
+.cal-form{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px;padding:12px;border:1px dashed #c8d5b9;border-radius:10px;font-size:12px;}
+.cal-form input[type=text]{flex:1 1 200px;}.cal-form input[type=text],.cal-form input[type=time],.cal-form select{padding:8px 10px;border:1px solid var(--cal-line);border-radius:8px;background:var(--paper);}
+.cal-form label{display:flex;align-items:center;gap:4px;}.cal-form>button{padding:8px 16px;border-radius:8px;background:#8fae6e;color:#fff;font-weight:700;}
+@media(max-width:700px){.cal-cell{min-height:60px;padding:5px 3px;align-items:center;}.cal-num{font-size:12px;width:22px;height:22px;}.cal-evs{flex-direction:row;flex-wrap:wrap;justify-content:center;gap:3px;}.cal-chip{padding:0;background:transparent;}.cal-chip em,.cal-more{display:none;}.cal-chip i{width:7px;height:7px;}.cal-week span{padding-left:0;text-align:center;}.cal-title strong{font-size:22px;}.cal-legend{gap:10px;}}
 </style>
 </head>
 <body class="text-gray-800 dark:text-gray-100 min-h-screen flex flex-col relative overflow-x-hidden p-3 sm:p-6 transition-colors duration-300">
@@ -2089,13 +2321,13 @@ body{height:auto;min-height:100svh;overflow-x:clip!important;overflow-y:visible!
                         <div>
                             <div class="flex justify-between items-center mb-3 pb-2 border-b border-emerald-100 dark:border-emerald-800/50">
                                 <span class="font-bold text-emerald-900 dark:text-emerald-200 text-sm flex items-center gap-2">
-                                    <i class="fa-solid fa-calendar-week text-emerald-500"></i> WEEKLY SCHEDULE
+                                    <i class="fa-solid fa-calendar-days text-emerald-500"></i> 방송 일정
                                 </span>
                                 <button id="admin-schedule-edit-btn" onclick="openScheduleEditModal()" class="hidden text-xs text-emerald-600 dark:text-emerald-400 hover:underline font-bold">
-                                    <i class="fa-solid fa-pen-to-square"></i> 편집
+                                    <i class="fa-solid fa-pen-to-square"></i> 날짜를 눌러 일정 추가
                                 </button>
                             </div>
-                            <div id="schedule-list" class="space-y-2"></div>
+                            <div id="schedule-list"></div>
                         </div>
                     </div>
                 </section>
@@ -2535,7 +2767,7 @@ YEON ZOOA · Official</p>`;
  shell.insertBefore(stage,main);shell.insertBefore(heading,main);
  const intro=header.querySelector('.site-intro');intro.replaceWith(stage.querySelector('.home-story'));
  document.querySelectorAll('.site-header nav a').forEach(a => { for(const n of a.childNodes) if(n.nodeType===3) n.textContent=n.textContent.replace(/[🍀👗🎈🃏🔮📌]/gu,'').trim(); });
- const directory=document.createElement('div');directory.className='home-directory';directory.innerHTML='<a href="#profile"><small>01</small><div><strong>About Zooa</strong><span>주아의 이야기</span></div><b>↗</b></a><a href="#schedule"><small>02</small><div><strong>Our Days</strong><span>함께할 이번 주</span></div><b>↗</b></a><a href="#bangsell"><small>03</small><div><strong>Collection</strong><span>주아의 옷장</span></div><b>↗</b></a>';stage.after(directory);
+ const directory=document.createElement('div');directory.className='home-directory';directory.innerHTML='<a href="#profile"><small>01</small><div><strong>About Zooa</strong><span>주아의 이야기</span></div><b>↗</b></a><a href="#schedule"><small>02</small><div><strong>Our Days</strong><span>함께할 이번 달</span></div><b>↗</b></a><a href="#bangsell"><small>03</small><div><strong>Collection</strong><span>주아의 옷장</span></div><b>↗</b></a>';stage.after(directory);
 
  const notice=document.getElementById('notice'),schedule=document.getElementById('schedule'),wrapper=notice.parentElement;main.insertBefore(notice,wrapper);main.insertBefore(schedule,wrapper);wrapper.remove();
  const mascot=document.getElementById('mascot');main.append(mascot);mascot.classList.add('fan-page');
