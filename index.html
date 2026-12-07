@@ -803,14 +803,7 @@
 
         function scheduleEvents() {
             const data = globalScheduleData;
-            if (Array.isArray(data)) {
-                // 예전 주간 일정 → 매주 반복 일정으로 보여주기 (2026-11-30 월요일부터)
-                return data.filter(item => item && (item.content || '').trim()).map((item, i) => ({
-                    id: 'legacy_' + i,
-                    date: calYmd(2026, 10, 30 + ['월', '화', '수', '목', '금', '토', '일'].indexOf(item.day)),
-                    time: '', title: item.content.trim(), category: guessCategory(item.content, item.isRest), repeat: 'weekly'
-                }));
-            }
+            // 예전 주간 일정(요일별)은 달력에 자동으로 넣지 않아요. 날짜별로 추가한 일정만 보여요.
             return (data && Array.isArray(data.events)) ? data.events : [];
         }
 
